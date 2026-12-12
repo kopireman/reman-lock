@@ -139,6 +139,10 @@ def wait_for_package_Ready() -> None:
 def run_e2e(apk_path: Path, out_dir: Path) -> int:
     print("=== Step 1: Prepare emulator & install APK ===")
     wait_for_package_Ready()
+    # Emulators default to 100% AC-plugged, which immediately triggers RemanLock's >=90% unplug alarm!
+    # Start in the normal 40%-89% range for UI setup steps, then test 35% and 92% alerts in Steps 7-10.
+    adb("shell", "dumpsys", "battery", "unplug")
+    adb("shell", "dumpsys", "battery", "set", "level", "65")
     adb("install", "-r", str(apk_path))
 
     print("=== Step 2: Grant Device Owner via dpm ===")
