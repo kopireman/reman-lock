@@ -38,9 +38,12 @@ class PinManagerTest {
 
         now += 30_000L
         assertEquals(0L, manager.getRemainingLockoutMillis())
+        assertEquals(PinManager.VerifyResult.LockedOut(30_000L), manager.verifyPin("0000"))
 
-        assertEquals(PinManager.VerifyResult.Invalid(6), manager.verifyPin("0000"))
-        assertEquals(PinManager.VerifyResult.Invalid(7), manager.verifyPin("0000"))
+        now += 30_000L
+        assertEquals(PinManager.VerifyResult.LockedOut(30_000L), manager.verifyPin("0000"))
+
+        now += 30_000L
         val eighth = manager.verifyPin("0000")
         assertEquals(PinManager.VerifyResult.LockedOut(300_000L), eighth)
 
