@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RemanLock</string>
+    <string name="device_admin_label">RemanLock Device Owner</string>
+    <string name="device_admin_description">Enforces enterprise kiosk, app-install, and battery-compliance policies.</string>
+</resources>

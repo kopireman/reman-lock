@@ -1,0 +1,119 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to create/update (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      wifi_ssid:
+        description: 'Optional Wi-Fi SSID to embed in 6-tap QR code'
+        required: false
+        default: ''
+      wifi_password:
+        description: 'Optional Wi-Fi password to embed in 6-tap QR code'
+        required: false
+        default: ''
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run Python QR self-test
+        run: python3 tools/generate_provisioning_qr.py --self-test
+
+      - name: Run unit tests and lint
+        run: gradle testDebugUnitTest lintDebug
+
+  release:
+    needs: ci
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare signing keystore
+        run: |
+          if [ -n "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 -d > release.jks
+            echo "STORE_PASS=${{ secrets.SIGNING_STORE_PASSWORD }}" >> $GITHUB_ENV
+            echo "KEY_ALIAS=${{ secrets.SIGNING_KEY_ALIAS }}" >> $GITHUB_ENV
+            echo "KEY_PASS=${{ secrets.SIGNING_KEY_PASSWORD }}" >> $GITHUB_ENV
+          else
+            keytool -genkeypair -v -keystore release.jks -storepass android -alias remanlock -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=RemanLock"
+            echo "STORE_PASS=android" >> $GITHUB_ENV
+            echo "KEY_ALIAS=remanlock" >> $GITHUB_ENV
+            echo "KEY_PASS=android" >> $GITHUB_ENV
+          fi
+
+      - name: Build and sign release APK
+        run: |
+          gradle assembleRelease
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n1)
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk app-release-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks release.jks --ks-pass "env:STORE_PASS" --ks-key-alias "$KEY_ALIAS" --key-pass "env:KEY_PASS" --out remanlock-release.apk app-release-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose remanlock-release.apk
+
+      - name: Generate provisioning QR artifacts
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_WIFI_SSID: ${{ github.event.inputs.wifi_ssid }}
+          INPUT_WIFI_PASS: ${{ github.event.inputs.wifi_password }}
+        run: |
+          python3 -m pip install --quiet "qrcode[pil]"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG:-v1.0.0}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/remanlock-release.apk"
+          WIFI_ARGS=()
+          if [ -n "$INPUT_WIFI_SSID" ]; then
+            WIFI_ARGS+=(--wifi-ssid "$INPUT_WIFI_SSID")
+            if [ -n "$INPUT_WIFI_PASS" ]; then
+              WIFI_ARGS+=(--wifi-password "$INPUT_WIFI_PASS")
+            else
+              WIFI_ARGS+=(--wifi-security NONE)
+            fi
+          fi
+          python3 tools/generate_provisioning_qr.py --apk remanlock-release.apk --url "$APK_URL" --json provisioning.json --png provisioning-qr.png --svg provisioning-qr.svg "${WIFI_ARGS[@]}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            remanlock-release.apk
+            provisioning-qr.png
+            provisioning-qr.svg
+            provisioning.json
