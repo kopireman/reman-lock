@@ -136,9 +136,34 @@ def wait_for_package_Ready() -> None:
     dismiss_system_dialogs_if_any()
 
 
+def tap_edit_text(index: int, timeout_s: float = 10.0) -> None:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        root = dump_ui_xml()
+        edits = [n for n in root.iter("node") if n.attrib.get("class") == "android.widget.EditText"]
+        if len(edits) > index:
+            cx, cy = parse_bounds(edits[index].attrib["bounds"])
+            adb("shell", "input", "tap", str(cx), str(cy))
+            time.sleep(0.6)
+            return
+        time.sleep(0.8)
+    raise AssertionError(f"EditText[{index}] not found on screen")
+
+
+def hide_keyboard_if_shown() -> None:
+    ime_dump = adb("shell", "dumpsys", "input_method", check=False)
+    if "mInputShown=true" in ime_dump:
+        adb("shell", "input", "keyevent", "4", check=False)
+        time.sleep(0.8)
+
+
 def run_e2e(apk_path: Path, out_dir: Path) -> int:
     print("=== Step 1: Prepare emulator & install APK ===")
     wait_for_package_Ready()
+    # Disable soft keyboard popup so Gboard never covers buttons during automated input
+    imes = [line.strip() for line in adb("shell", "ime", "list", "-s", check=False).splitlines() if line.strip()]
+    for ime in imes:
+        adb("shell", "ime", "disable", ime, check=False)
     # Emulators default to 100% AC-plugged, which immediately triggers RemanLock's >=90% unplug alarm!
     # Start in the normal 40%-89% range for UI setup steps, then test 35% and 92% alerts in Steps 7-10.
     adb("shell", "dumpsys", "battery", "unplug")
@@ -175,16 +200,17 @@ def run_e2e(apk_path: Path, out_dir: Path) -> int:
     assert_ui_contains("Create Admin PIN")
     take_screenshot(out_dir, "02_first_start_create_pin.png")
 
-    tap_text("New PIN")
+    tap_edit_text(0)
+    hide_keyboard_if_shown()
     adb("shell", "input", "text", "2580")
-    adb("shell", "input", "keyevent", "111")  # Hide soft keyboard
-    time.sleep(0.8)
+    time.sleep(0.6)
 
-    tap_text("Confirm PIN")
+    tap_edit_text(1)
+    hide_keyboard_if_shown()
     adb("shell", "input", "text", "2580")
-    adb("shell", "input", "keyevent", "111")  # Hide soft keyboard
-    time.sleep(0.8)
+    time.sleep(0.6)
 
+    hide_keyboard_if_shown()
     tap_text("Save PIN")
     time.sleep(1.5)
 
@@ -272,6 +298,8 @@ def run_e2e(apk_path: Path, out_dir: Path) -> int:
         print("[PASS] Unplug alert cleared immediately upon unplugging")
     finally:
         adb("shell", "dumpsys", "battery", "reset", check=False)
+        for ime in imes:
+            adb("shell", "ime", "enable", ime, check=False)
 
     print("\nALL EMULATOR E2E CHECKS PASSED.")
     return 0
