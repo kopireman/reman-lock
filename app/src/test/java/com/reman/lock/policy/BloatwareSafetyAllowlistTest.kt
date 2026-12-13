@@ -35,4 +35,24 @@ class BloatwareSafetyAllowlistTest {
             )
         )
     }
+
+    @Test
+    fun persistentAppsEnabledImesAndCoreModulesAreProtected() {
+        assertTrue(BloatwareSafetyAllowlist.isProtected("com.google.android.permissioncontroller"))
+        assertTrue(BloatwareSafetyAllowlist.isProtected("com.android.networkstack"))
+        assertTrue(BloatwareSafetyAllowlist.isProtected("com.android.bluetooth"))
+        assertTrue(BloatwareSafetyAllowlist.isProtected("com.google.android.ext.services"))
+        assertTrue(
+            BloatwareSafetyAllowlist.isProtected(
+                packageName = "com.google.android.inputmethod.latin",
+                enabledImePackages = setOf("com.google.android.inputmethod.latin")
+            )
+        )
+        assertTrue(
+            BloatwareSafetyAllowlist.isProtected(
+                packageName = "com.oem.persistent.service",
+                isPersistent = true
+            )
+        )
+    }
 }

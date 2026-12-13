@@ -14,7 +14,15 @@ object BloatwareSafetyAllowlist {
         "com.google.android.gsf",
         "com.android.webview",
         "com.google.android.webview",
-        "com.android.vending"
+        "com.android.vending",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.android.ext.services",
+        "com.google.android.ext.services",
+        "com.android.networkstack",
+        "com.google.android.networkstack",
+        "com.android.bluetooth",
+        "com.google.android.bluetooth"
     )
 
     private val protectedPrefixes = listOf(
@@ -23,10 +31,14 @@ object BloatwareSafetyAllowlist {
 
     fun isProtected(
         packageName: String,
-        defaultLauncherPackage: String? = null
+        defaultLauncherPackage: String? = null,
+        enabledImePackages: Set<String> = emptySet(),
+        isPersistent: Boolean = false
     ): Boolean {
         if (packageName.isBlank()) return true
+        if (isPersistent) return true
         if (packageName in exactProtectedPackages) return true
+        if (packageName in enabledImePackages) return true
         if (protectedPrefixes.any { packageName.startsWith(it) }) return true
         if (!defaultLauncherPackage.isNullOrBlank() && packageName == defaultLauncherPackage) {
             return true

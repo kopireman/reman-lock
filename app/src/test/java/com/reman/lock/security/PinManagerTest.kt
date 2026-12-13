@@ -24,7 +24,7 @@ class PinManagerTest {
     fun bruteForceCooldownEscalatesAtFiveAndEightFailures() {
         var now = 10_000L
         val store = InMemoryKeyValueStore()
-        val manager = PinManager(store) { now }
+        val manager = PinManager(store, monotonicMillis = { now }, nowMillis = { now })
         manager.createPin("2468")
 
         repeat(4) { idx ->
@@ -62,5 +62,38 @@ class PinManagerTest {
         assertTrue(manager.changePin("1111", "2222"))
         assertTrue(manager.verifyPin("1111") is PinManager.VerifyResult.Invalid)
         assertEquals(PinManager.VerifyResult.Success, manager.verifyPin("2222"))
+    }
+
+    @Test
+    fun backwardRtcClockJumpIsClampedToLongCooldown() {
+        var now = 1_700_000_000_000L
+        var mono = 50_000L
+        val store = InMemoryKeyValueStore()
+        val manager = PinManager(store, monotonicMillis = { mono }, nowMillis = { now })
+        manager.createPin("1234")
+
+        repeat(5) { manager.verifyPin("0000") }
+        assertEquals(30_000L, manager.getRemainingLockoutMillis())
+
+        // Simulate reboot + RTC jumping backward by 2 years
+        mono = 0L
+        val rebootedManager = PinManager(store, monotonicMillis = { mono }, nowMillis = { now })
+        now -= 63_072_000_000L
+        val clamped = rebootedManager.getRemainingLockoutMillis()
+        assertEquals(PinManager.LONG_COOLDOWN_MS, clamped)
+
+        now += PinManager.LONG_COOLDOWN_MS
+        mono += PinManager.LONG_COOLDOWN_MS
+        assertEquals(0L, rebootedManager.getRemainingLockoutMillis())
+    }
+
+    @Test
+    fun corruptedBase64InStoreDoesNotCrash() {
+        val store = InMemoryKeyValueStore()
+        store.putString("pin_salt", "!!!not-base64!!!")
+        store.putString("pin_hash", "also-invalid")
+        val manager = PinManager(store) { 1_000L }
+
+        assertEquals(PinManager.VerifyResult.Invalid(0), manager.verifyPin("1234"))
     }
 }

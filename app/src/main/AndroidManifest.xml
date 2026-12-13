@@ -20,7 +20,8 @@
         android:label="@string/app_name"
         android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RemanLock">
+        android:theme="@style/Theme.RemanLock"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -70,13 +71,7 @@
         <receiver
             android:name=".policy.PackageEnforcementReceiver"
             android:directBootAware="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.PACKAGE_ADDED" />
-                <action android:name="android.intent.action.PACKAGE_REPLACED" />
-                <data android:scheme="package" />
-            </intent-filter>
-        </receiver>
+            android:exported="false" />
 
         <service
             android:name=".battery.BatteryMonitorService"
@@ -95,6 +90,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

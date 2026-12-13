@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.UserManager
+import android.view.inputmethod.InputMethodManager
 import com.reman.lock.admin.RemanDeviceAdminReceiver
 import com.reman.lock.storage.KeyValueStore
 
@@ -30,12 +31,21 @@ class PolicyController(
 
     fun applyInitialHardening() {
         if (!isDeviceOwner()) return
+        ensureCoreHardening()
+        setFactoryResetBlocked(true)
+        setStoresHidden(true)
+        syncInstallRestrictions()
+    }
+
+    fun ensureCoreHardening() {
+        if (!isDeviceOwner()) return
         dpm.setUninstallBlocked(admin, context.packageName, true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             dpm.setUserControlDisabledPackages(admin, listOf(context.packageName))
+            dpm.setAutoTimeEnabled(admin, true)
         }
         dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
-        setFactoryResetBlocked(true)
+        dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             dpm.setPermissionGrantState(
                 admin,
@@ -44,13 +54,29 @@ class PolicyController(
                 DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
             )
         }
-        setStoresHidden(true)
-        syncInstallRestrictions()
+        if (isDebuggingBlocked()) {
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+        }
+    }
+
+    fun isDebuggingBlocked(): Boolean =
+        store.getInt(KEY_DEBUGGING_BLOCKED, 0) == 1
+
+    fun setDebuggingBlocked(blocked: Boolean) {
+        store.putInt(KEY_DEBUGGING_BLOCKED, if (blocked) 1 else 0)
+        if (!isDeviceOwner()) return
+        if (blocked) {
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+        } else {
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
+        }
     }
 
     fun syncTempUnhideExpiry() {
         val storedUntil = store.getLong(KEY_TEMP_UNHIDE_UNTIL, 0L)
-        if (storedUntil > 0L && System.currentTimeMillis() >= storedUntil) {
+        if (storedUntil <= 0L) return
+        val now = System.currentTimeMillis()
+        if (now >= storedUntil || (storedUntil - now) > MAX_TEMP_UNHIDE_MS) {
             setStoresHidden(true)
         }
     }
@@ -154,15 +180,28 @@ class PolicyController(
         return pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
     }
 
+    fun getEnabledImePackages(): Set<String> {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            ?: return emptySet()
+        return imm.enabledInputMethodList.mapNotNull { it.packageName }.toSet()
+    }
+
     fun removeOrHideApp(packageName: String): String {
-        if (BloatwareSafetyAllowlist.isProtected(packageName, getDefaultLauncherPackage())) {
-            return "Protected system package"
-        }
         val info = try {
             @Suppress("DEPRECATION")
             pm.getApplicationInfo(packageName, PackageManager.MATCH_UNINSTALLED_PACKAGES)
         } catch (_: PackageManager.NameNotFoundException) {
             return "Package not found"
+        }
+        val isPersistent = (info.flags and ApplicationInfo.FLAG_PERSISTENT) != 0
+        if (BloatwareSafetyAllowlist.isProtected(
+                packageName = packageName,
+                defaultLauncherPackage = getDefaultLauncherPackage(),
+                enabledImePackages = getEnabledImePackages(),
+                isPersistent = isPersistent
+            )
+        ) {
+            return "Protected system package"
         }
         val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
         return if (!isSystem) {
@@ -179,7 +218,10 @@ class PolicyController(
             "Uninstall requested"
         } else {
             if (!isDeviceOwner()) return "Device Owner required"
-            dpm.setApplicationHidden(admin, packageName, true)
+            val hiddenOk = dpm.setApplicationHidden(admin, packageName, true)
+            if (!hiddenOk) {
+                return "OS protected package (cannot hide)"
+            }
             val hidden = getHiddenSystemPackages().toMutableSet()
             hidden.add(packageName)
             store.putStringSet(KEY_HIDDEN_SYSTEM_PACKAGES, hidden)
@@ -200,19 +242,31 @@ class PolicyController(
         store.getStringSet(KEY_HIDDEN_SYSTEM_PACKAGES, emptySet())
 
     fun recordAuditEvent(message: String) {
-        val existing = store.getStringSet(KEY_AUDIT_EVENTS, emptySet()).toMutableSet()
+        val existing = store.getStringSet(KEY_AUDIT_EVENTS, emptySet())
+            .sorted()
+            .toMutableList()
         existing.add("${System.currentTimeMillis()}: $message")
-        store.putStringSet(KEY_AUDIT_EVENTS, existing)
+        val bounded = existing.takeLast(MAX_AUDIT_EVENTS).toSet()
+        store.putStringSet(KEY_AUDIT_EVENTS, bounded)
     }
+
+    fun getAuditEvents(): List<String> =
+        store.getStringSet(KEY_AUDIT_EVENTS, emptySet()).sortedDescending()
 
     @Suppress("DEPRECATION")
     fun decommissionDeviceOwner(): Boolean {
         if (!isDeviceOwner()) return false
         setStoresHidden(false)
+        for (pkg in getHiddenSystemPackages()) {
+            dpm.setApplicationHidden(admin, pkg, false)
+        }
+        store.putStringSet(KEY_HIDDEN_SYSTEM_PACKAGES, emptySet())
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+        dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME)
+        dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             dpm.setUserControlDisabledPackages(admin, emptyList())
         }
@@ -245,6 +299,9 @@ class PolicyController(
             "com.vivo.appstore"
         )
         private const val KEY_FACTORY_RESET_BLOCKED = "policy_factory_reset_blocked"
+        private const val KEY_DEBUGGING_BLOCKED = "policy_debugging_blocked"
+        private const val MAX_AUDIT_EVENTS = 50
+        private const val MAX_TEMP_UNHIDE_MS = 60 * 60_000L
         private const val KEY_STORES_HIDDEN = "policy_stores_hidden"
         private const val KEY_TEMP_UNHIDE_UNTIL = "policy_temp_unhide_until"
         private const val KEY_ALLOWED_INSTALLERS = "policy_allowed_installers"

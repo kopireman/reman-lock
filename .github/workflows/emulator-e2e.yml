@@ -6,7 +6,7 @@ on:
       release_tag:
         description: 'Release tag APK to test (or leave blank to build debug APK from branch)'
         required: false
-        default: 'v1.0.0'
+        default: ''
 
 jobs:
   emulator-e2e:
@@ -19,6 +19,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Enable KVM permissions
         run: |

@@ -9,8 +9,19 @@ import javax.crypto.spec.PBEKeySpec
 
 class PinManager(
     private val store: KeyValueStore,
-    private val nowMillis: () -> Long = System::currentTimeMillis
+    private val monotonicMillis: () -> Long,
+    private val nowMillis: () -> Long
 ) {
+    constructor(
+        store: KeyValueStore,
+        nowMillis: () -> Long = System::currentTimeMillis
+    ) : this(
+        store = store,
+        monotonicMillis = { System.nanoTime() / 1_000_000L },
+        nowMillis = nowMillis
+    )
+
+    private var inMemoryMonotonicUnlockAt: Long = 0L
     sealed interface VerifyResult {
         data object Success : VerifyResult
         data class Invalid(val failedAttempts: Int) : VerifyResult
@@ -32,9 +43,18 @@ class PinManager(
     }
 
     fun getRemainingLockoutMillis(): Long {
+        val monoRemaining = inMemoryMonotonicUnlockAt - monotonicMillis()
         val unlockAt = store.getLong(KEY_LOCKOUT_UNTIL, 0L)
-        val remaining = unlockAt - nowMillis()
-        return if (remaining > 0L) remaining else 0L
+        if (unlockAt <= 0L && monoRemaining <= 0L) return 0L
+        val now = nowMillis()
+        var wallRemaining = if (unlockAt > 0L) unlockAt - now else 0L
+        if (wallRemaining > LONG_COOLDOWN_MS) {
+            // Clamp if RTC jumped backward (e.g., drained Wi-Fi tablet battery)
+            wallRemaining = LONG_COOLDOWN_MS
+            store.putLong(KEY_LOCKOUT_UNTIL, now + LONG_COOLDOWN_MS)
+        }
+        val effective = maxOf(wallRemaining, monoRemaining)
+        return if (effective > 0L) effective else 0L
     }
 
     fun verifyPin(pin: String): VerifyResult {
@@ -44,8 +64,11 @@ class PinManager(
         }
         val saltB64 = store.getString(KEY_SALT) ?: return VerifyResult.Invalid(0)
         val hashB64 = store.getString(KEY_HASH) ?: return VerifyResult.Invalid(0)
-        val salt = Base64.getDecoder().decode(saltB64)
-        val expectedHash = Base64.getDecoder().decode(hashB64)
+        val salt = runCatching { Base64.getDecoder().decode(saltB64) }.getOrNull()
+            ?: return VerifyResult.Invalid(0)
+        val expectedHash = runCatching { Base64.getDecoder().decode(hashB64) }.getOrNull()
+            ?: return VerifyResult.Invalid(0)
+        if (salt.isEmpty() || expectedHash.isEmpty()) return VerifyResult.Invalid(0)
         val actualHash = pbkdf2(pin, salt)
 
         return if (MessageDigest.isEqual(expectedHash, actualHash)) {
@@ -61,6 +84,7 @@ class PinManager(
             }
             if (cooldown > 0L) {
                 store.putLong(KEY_LOCKOUT_UNTIL, nowMillis() + cooldown)
+                inMemoryMonotonicUnlockAt = monotonicMillis() + cooldown
                 VerifyResult.LockedOut(cooldown)
             } else {
                 VerifyResult.Invalid(failures)
@@ -77,6 +101,7 @@ class PinManager(
     private fun resetFailures() {
         store.putInt(KEY_FAILED_ATTEMPTS, 0)
         store.putLong(KEY_LOCKOUT_UNTIL, 0L)
+        inMemoryMonotonicUnlockAt = 0L
     }
 
     private fun pbkdf2(pin: String, salt: ByteArray): ByteArray {

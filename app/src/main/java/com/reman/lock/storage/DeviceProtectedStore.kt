@@ -21,14 +21,14 @@ class DeviceProtectedStore(context: Context) : KeyValueStore {
         prefs.getInt(key, defaultValue)
 
     override fun putInt(key: String, value: Int) {
-        prefs.edit().putInt(key, value).apply()
+        prefs.edit().putInt(key, value).commit()
     }
 
     override fun getLong(key: String, defaultValue: Long): Long =
         prefs.getLong(key, defaultValue)
 
     override fun putLong(key: String, value: Long) {
-        prefs.edit().putLong(key, value).apply()
+        prefs.edit().putLong(key, value).commit()
     }
 
     override fun getStringSet(key: String, defaultValue: Set<String>): Set<String> =

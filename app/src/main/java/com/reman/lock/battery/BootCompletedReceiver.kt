@@ -9,8 +9,13 @@ import com.reman.lock.storage.DeviceProtectedStore
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED || action == Intent.ACTION_BOOT_COMPLETED) {
-            PolicyController(context, DeviceProtectedStore(context)).syncTempUnhideExpiry()
+        if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
+            val controller = PolicyController(context, DeviceProtectedStore(context))
+            controller.ensureCoreHardening()
+            controller.syncTempUnhideExpiry()
             val serviceIntent = Intent(context, BatteryMonitorService::class.java)
             context.startForegroundService(serviceIntent)
         }

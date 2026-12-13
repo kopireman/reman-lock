@@ -121,6 +121,28 @@ def tap_text(text_substring: str, timeout_s: float = 12.0) -> None:
     time.sleep(1.0)
 
 
+def tap_exact_text(exact_label: str, timeout_s: float = 12.0) -> None:
+    deadline = time.time() + timeout_s
+    last_texts: list[str] = []
+    while time.time() < deadline:
+        dismiss_system_dialogs_if_any()
+        root = dump_ui_xml()
+        last_texts = []
+        for node in root.iter("node"):
+            txt = node.attrib.get("text", "").strip()
+            if txt:
+                last_texts.append(txt)
+            if txt == exact_label:
+                bounds = node.attrib.get("bounds", "")
+                if bounds:
+                    cx, cy = parse_bounds(bounds)
+                    adb("shell", "input", "tap", str(cx), str(cy))
+                    time.sleep(0.35)
+                    return
+        time.sleep(0.8)
+    raise AssertionError(f"Exact UI element '{exact_label}' not found. Visible texts: {last_texts}")
+
+
 def wait_for_package_Ready() -> None:
     adb("wait-for-device")
     for _ in range(30):
@@ -200,34 +222,29 @@ def run_e2e(apk_path: Path, out_dir: Path) -> int:
     assert_ui_contains("Create Admin PIN")
     take_screenshot(out_dir, "02_first_start_create_pin.png")
 
-    tap_edit_text(0)
-    hide_keyboard_if_shown()
-    adb("shell", "input", "text", "2580")
-    time.sleep(0.6)
+    for digit in "2580":
+        tap_exact_text(digit)
+    tap_exact_text("Next")
 
-    tap_edit_text(1)
-    hide_keyboard_if_shown()
-    adb("shell", "input", "text", "2580")
-    time.sleep(0.6)
-
-    hide_keyboard_if_shown()
-    tap_text("Save PIN")
+    for digit in "2580":
+        tap_exact_text(digit)
+    tap_exact_text("Create PIN")
     time.sleep(1.5)
 
     print("=== Step 5: Verify Unlocked 4-Tab Admin Console ===")
-    assert_ui_contains("Device Owner: ACTIVE")
+    assert_ui_contains("ACTIVE (Device Owner)")
     take_screenshot(out_dir, "03_console_status_tab_device_owner_active.png")
 
     tap_text("Installers")
-    assert_ui_contains("Hide Play Store")
+    assert_ui_contains("Hide Play Store from employees")
     take_screenshot(out_dir, "04_console_installers_tab.png")
 
-    tap_text("Bloatware")
-    assert_ui_contains("Filter packages")
+    tap_text("Hide / Remove")
+    assert_ui_contains("Hide / Remove Apps")
     take_screenshot(out_dir, "05_console_bloatware_tab.png")
 
     tap_text("Battery")
-    assert_ui_contains("Enable 40% / 90% Battery Enforcer")
+    assert_ui_contains("Battery Enforcer (Unstoppable)")
     take_screenshot(out_dir, "06_console_battery_tab.png")
 
     print("=== Step 6: Verify ON_STOP Auto-Relock on Home -> Reopen ===")

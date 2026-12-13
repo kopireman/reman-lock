@@ -21,7 +21,9 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.reman.lock.R
+import com.reman.lock.policy.PackageEnforcementReceiver
 import com.reman.lock.storage.DeviceProtectedStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,11 +52,34 @@ class BatteryMonitorService : Service() {
         }
     }
 
+    private val packageReceiver = PackageEnforcementReceiver()
+
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
         startForegroundCompat(buildMonitorNotification())
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val pkgFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(
+            this,
+            packageReceiver,
+            pkgFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        serviceScope.launch(Dispatchers.IO) {
+            reconcileInstalledPackages()
+        }
+    }
+
+    private fun reconcileInstalledPackages() {
+        val packages = packageManager.getInstalledApplications(0)
+        for (app in packages) {
+            PackageEnforcementReceiver.enforcePackageIfUnauthorized(this, app.packageName)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,6 +101,7 @@ class BatteryMonitorService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         unregisterReceiver(batteryReceiver)
+        unregisterReceiver(packageReceiver)
         stopAlertLoop()
         serviceScope.cancel()
     }
@@ -110,6 +136,7 @@ class BatteryMonitorService : Service() {
                 lastState = BatteryComplianceState.NORMAL
                 stopAlertLoop()
                 sendBroadcast(Intent(ACTION_BATTERY_COMPLIANT).setPackage(packageName))
+                triggerWebhookIfConfigured(BatteryComplianceState.NORMAL, percent)
             }
         } else {
             val stateChanged = lastState != newState
@@ -224,7 +251,7 @@ class BatteryMonitorService : Service() {
 
     private fun triggerWebhookIfConfigured(state: BatteryComplianceState, level: Int) {
         val urlStr = DeviceProtectedStore(this).getString(KEY_WEBHOOK_URL)?.trim().orEmpty()
-        if (urlStr.isEmpty()) return
+        if (urlStr.isEmpty() || !isAllowedWebhookUrl(urlStr)) return
         serviceScope.launch(Dispatchers.IO) {
             try {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -242,6 +269,25 @@ class BatteryMonitorService : Service() {
                 // Best-effort webhook
             }
         }
+    }
+
+    private fun isAllowedWebhookUrl(urlStr: String): Boolean {
+        val url = try {
+            URL(urlStr)
+        } catch (_: Exception) {
+            return false
+        }
+        val protocol = url.protocol.lowercase()
+        if (protocol == "https") return true
+        if (protocol != "http") return false
+        val host = url.host.lowercase()
+        if (host == "localhost" || host == "127.0.0.1" || host.endsWith(".local")) return true
+        if (host.startsWith("10.") || host.startsWith("192.168.")) return true
+        if (host.startsWith("172.")) {
+            val secondOctet = host.removePrefix("172.").substringBefore('.').toIntOrNull()
+            if (secondOctet != null && secondOctet in 16..31) return true
+        }
+        return false
     }
 
     private fun ensureChannels() {

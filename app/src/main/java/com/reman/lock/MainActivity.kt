@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
         val store = DeviceProtectedStore(this)
         val pinManager = PinManager(store)
         val policyController = PolicyController(this, store)
+        policyController.ensureCoreHardening()
         policyController.syncTempUnhideExpiry()
 
         setContent {

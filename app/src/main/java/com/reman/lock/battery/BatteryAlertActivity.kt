@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Bundle
+import com.reman.lock.storage.DeviceProtectedStore
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -107,6 +109,22 @@ class BatteryAlertActivity : ComponentActivity() {
                     textAlign = TextAlign.Center
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+        val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val plugged = batteryIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        if (level < 0) return
+        val percent = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        val store = DeviceProtectedStore(this)
+        val low = store.getInt(BatteryMonitorService.KEY_LOW_THRESHOLD, BatteryStateEvaluator.DEFAULT_LOW_THRESHOLD)
+        val high = store.getInt(BatteryMonitorService.KEY_HIGH_THRESHOLD, BatteryStateEvaluator.DEFAULT_HIGH_THRESHOLD)
+        if (BatteryStateEvaluator.evaluate(percent, plugged != 0, low, high) == BatteryComplianceState.NORMAL) {
+            finish()
         }
     }
 
